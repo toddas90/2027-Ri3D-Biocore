@@ -1,14 +1,33 @@
 package frc.robot.subsystems.Climb;
 
+import frc.robot.Constants.ClimbConstants;
 import org.littletonrobotics.junction.Logger;
 
-import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
-import frc.robot.Constants.ClimbConstants;
+public class Climb {
+    public enum LiftState {
+        STOPPED,
+        STOWED_SMART,
+        BAR_INSERT,
+        EXTENDED
+    }
 
-public class Climb extends SubsystemBase {
+    public enum PivotState {
+        IDLE,
+        MANUAL_DOWN,
+        MANUAL_UP,
+        HOLD_NORMAL,
+        HOLD_FLIPPED
+    }
+
+    private static final double MANUAL_PIVOT_VOLTS = 4.0;
+
     private final ClimbIO io;
     private final ClimbIOInputsAutoLogged inputs = new ClimbIOInputsAutoLogged();
+
+    private LiftState liftState = LiftState.STOPPED;
+    private PivotState pivotState = PivotState.IDLE;
+    private HookPosition hookPosition = HookPosition.STOWED;
+    private boolean brakeMode = true;
     
     // Preset positions
     public enum LiftPosition {
@@ -51,9 +70,39 @@ public class Climb extends SubsystemBase {
         // Start with brake mode enabled for safety
         io.setBrakeMode(true);
     }
-    
-    @Override
-    public void periodic() {
+
+    public void setLiftState(LiftState newState) {
+        this.liftState = newState;
+    }
+
+    public LiftState getLiftState() {
+        return liftState;
+    }
+
+    public void setPivotState(PivotState newState) {
+        this.pivotState = newState;
+    }
+
+    public PivotState getPivotState() {
+        return pivotState;
+    }
+
+    public void setHookPosition(HookPosition position) {
+        this.hookPosition = position;
+    }
+
+    public HookPosition getHookState() {
+        return hookPosition;
+    }
+
+    public void emergencyStop() {
+        this.liftState = LiftState.STOPPED;
+        this.pivotState = PivotState.IDLE;
+        setBrakeMode(true);
+        io.stop();
+    }
+
+    public void readInputs() {
         io.updateInputs(inputs);
         Logger.processInputs("Climb", inputs);
         
@@ -66,28 +115,39 @@ public class Climb extends SubsystemBase {
         Logger.recordOutput("Climb/LiftCurrent", inputs.liftCurrentAmps);
         Logger.recordOutput("Climb/PivotCurrent", inputs.pivotCurrentAmps);
     }
-    
-    // ==================== Lift Control ====================
-    
-    /**
-     * Set lift to a preset position
-     * @param position The preset position
-     */
-    public void setLiftPosition(LiftPosition position) {
-        io.setLiftPosition(position.heightMeters);
-    }
-    
-    /**
-     * Set lift to a specific height
-     * @param heightMeters Target height in meters
-     */
-    public void setLiftHeight(double heightMeters) {
-        double clamped = MathUtil.clamp(
-            heightMeters,
-            ClimbConstants.kLiftMinHeight,
-            ClimbConstants.kLiftMaxHeight
-        );
-        io.setLiftPosition(clamped);
+
+    public void applyOutputs() {
+        switch (liftState) {
+            case STOPPED -> io.setLiftVoltage(0.0);
+            case STOWED_SMART -> {
+                boolean aboveStowed =
+                    inputs.liftPositionMeters
+                        > LiftPosition.STOWED.heightMeters + ClimbConstants.kLiftPositionTolerance;
+                if (aboveStowed && !isHooked()) {
+                    io.setLiftVoltage(ClimbConstants.kLiftFreeDescentVoltage);
+                } else {
+                    io.setLiftPosition(LiftPosition.STOWED.heightMeters);
+                }
+            }
+            case BAR_INSERT -> io.setLiftPosition(LiftPosition.BAR_INSERT.heightMeters);
+            case EXTENDED -> io.setLiftPosition(LiftPosition.EXTENDED.heightMeters);
+        }
+
+        switch (pivotState) {
+            case IDLE -> io.setPivotVoltage(0.0);
+            case MANUAL_DOWN -> io.setPivotVoltage(MANUAL_PIVOT_VOLTS);
+            case MANUAL_UP -> io.setPivotVoltage(-MANUAL_PIVOT_VOLTS);
+            case HOLD_NORMAL -> io.setPivotAngle(PivotPosition.NORMAL.angleDegrees);
+            case HOLD_FLIPPED -> io.setPivotAngle(PivotPosition.FLIPPED.angleDegrees);
+        }
+
+        io.setServoPosition(hookPosition.servoPosition);
+
+        Logger.recordOutput("Climb/LiftState", liftState.name());
+        Logger.recordOutput("Climb/PivotState", pivotState.name());
+        Logger.recordOutput("Climb/HookState", hookPosition.name());
+        Logger.recordOutput("Climb/IsHooked", isHooked());
+        Logger.recordOutput("Climb/SafeToOperate", isSafeToOperate());
     }
     
     /**
@@ -97,31 +157,6 @@ public class Climb extends SubsystemBase {
     public boolean isHooked() {
         // When lifting the robot, current will be significantly higher
         return inputs.liftCurrentAmps > ClimbConstants.kLiftHookedCurrentThreshold;
-    }
-    
-    /**
-     * Set lift to a specific height with smart power management
-     * @param heightMeters Target height in meters
-     */
-    public void setLiftHeightSmart(double heightMeters) {
-        double clamped = MathUtil.clamp(
-            heightMeters,
-            ClimbConstants.kLiftMinHeight,
-            ClimbConstants.kLiftMaxHeight
-        );
-        
-        // If going down and not hooked, use reduced power
-        if (heightMeters < inputs.liftPositionMeters && !isHooked()) {
-            // Override with voltage control for gentle descent
-            io.setLiftVoltage(-4.8); // 40% of 12V
-        } else {
-            // Use normal position control (will use configured power limits)
-            io.setLiftPosition(clamped);
-        }
-    }
-
-    public void setLiftPositionSmart(LiftPosition position) {
-        setLiftHeightSmart(position.heightMeters);
     }
     
     /**
@@ -142,37 +177,6 @@ public class Climb extends SubsystemBase {
                ClimbConstants.kLiftPositionTolerance;
     }
     
-    // ==================== Pivot Control ====================
-    
-    /**
-     * Set pivot to a preset position
-     * @param position The preset position
-     */
-    public void setPivotPosition(PivotPosition position) {
-        io.setPivotAngle(position.angleDegrees);
-    }
-    
-    /**
-     * Set pivot to a specific angle
-     * @param angleDegrees Target angle in degrees
-     */
-    public void setPivotAngle(double angleDegrees) {
-        double clamped = MathUtil.clamp(
-            angleDegrees,
-            ClimbConstants.kPivotMinAngle,
-            ClimbConstants.kPivotMaxAngle
-        );
-        io.setPivotAngle(clamped);
-    }
-    
-    /**
-     * Manually control pivot with voltage
-     * @param voltage Voltage to apply (-12 to 12)
-     */
-    public void setPivotVoltage(double voltage) {
-        io.setPivotVoltage(voltage);
-    }
-    
     /**
      * Get current pivot angle
      * @return Angle in degrees
@@ -191,24 +195,6 @@ public class Climb extends SubsystemBase {
                ClimbConstants.kPivotPositionTolerance;
     }
     
-    // ==================== Hook Control ====================
-    
-    /**
-     * Deploy or stow the hook
-     * @param position Hook position (STOWED or DEPLOYED)
-     */
-    public void setHookPosition(HookPosition position) {
-        io.setServoPosition(position.servoPosition);
-    }
-    
-    /**
-     * Set hook servo to specific position
-     * @param position Position from 0.0 (stowed) to 1.0 (deployed)
-     */
-    public void setHookServoPosition(double position) {
-        io.setServoPosition(position);
-    }
-    
     /**
      * Get current hook position
      * @return Servo position (0.0 to 1.0)
@@ -219,19 +205,10 @@ public class Climb extends SubsystemBase {
     
     /**
      * Check if hook is deployed
-     * @return True if hook is in deployed position
+     * @return True if hook is commanded or measured as deployed
      */
     public boolean isHookDeployed() {
-        return inputs.servoPosition > 0.9;
-    }
-    
-    // ==================== General Control ====================
-    
-    /**
-     * Stop all climb motors
-     */
-    public void stop() {
-        io.stop();
+        return hookPosition == HookPosition.DEPLOYED;
     }
     
     /**
@@ -241,12 +218,11 @@ public class Climb extends SubsystemBase {
         io.resetEncoders();
     }
     
-    /**
-     * Set brake mode for motors
-     * @param enabled True to enable brake mode
-     */
     public void setBrakeMode(boolean enabled) {
-        io.setBrakeMode(enabled);
+        if (this.brakeMode != enabled) {
+            this.brakeMode = enabled;
+            io.setBrakeMode(enabled);
+        }
     }
     
     /**

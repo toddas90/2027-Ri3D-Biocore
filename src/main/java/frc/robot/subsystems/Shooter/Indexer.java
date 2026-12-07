@@ -1,22 +1,35 @@
 package frc.robot.subsystems.Shooter;
 
+import frc.robot.Constants.DriveConstants;
 import org.littletonrobotics.junction.Logger;
 
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
-import frc.robot.Constants.DriveConstants;
+public class Indexer {
+    public enum State {
+        IDLE,
+        FEEDING,
+        REVERSING
+    }
 
-public class Indexer extends SubsystemBase {
     private final IndexerIO io;
     private final IndexerIOInputsAutoLogged inputs = new IndexerIOInputsAutoLogged();
 
     private static final double MAX_VOLTAGE = DriveConstants.kMaxVoltage;
 
+    private State state = State.IDLE;
+
     public Indexer(IndexerIO io) {
         this.io = io;
     }
 
-    @Override
-    public void periodic() {
+    public void setState(State newState) {
+        this.state = newState;
+    }
+
+    public State getState() {
+        return state;
+    }
+
+    public void readInputs() {
         io.updateInputs(inputs);
         Logger.processInputs("Shooter/Indexer", inputs);
         
@@ -25,19 +38,13 @@ public class Indexer extends SubsystemBase {
         Logger.recordOutput("Shooter/Indexer/Current", inputs.indexerCurrent);
     }
 
-    // ==================== Indexer Control ====================
-    /**
-     * Start indexer
-     */
-    public void start() {
-        io.setVoltage(MAX_VOLTAGE);
-    }
-
-    /**
-     * Stop indexer
-     */
-    public void stop() {
-        io.stop();
+    public void applyOutputs() {
+        switch (state) {
+            case IDLE -> io.stop();
+            case FEEDING -> io.setVoltage(MAX_VOLTAGE);
+            case REVERSING -> io.setVoltage(-MAX_VOLTAGE);
+        }
+        Logger.recordOutput("Shooter/Indexer/State", state.name());
     }
 
     public boolean isRunning() {

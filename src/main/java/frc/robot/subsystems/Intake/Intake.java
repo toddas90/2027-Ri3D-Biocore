@@ -1,19 +1,24 @@
 package frc.robot.subsystems.Intake;
 
+import frc.robot.Constants.IntakeConstants;
 import org.littletonrobotics.junction.Logger;
 
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
-import frc.robot.Constants.IntakeConstants;
+public class Intake {
+    public enum State {
+        STOPPED,
+        STOWED,
+        INTAKING,
+        EJECTING
+    }
 
-public class Intake extends SubsystemBase {
     private final IntakeIO io;
     private final IntakeIOInputsAutoLogged inputs = new IntakeIOInputsAutoLogged();
 
-    private static final double ROLLER_VOLTAGE = IntakeConstants.kIntakeVoltage;
+    private State state = State.STOPPED;
 
     public enum ArmPosition {
-        IN(0.0),
-        OUT(90.0); //probably a different degree, need to test
+        IN(IntakeConstants.kInPosition),
+        OUT(IntakeConstants.kOutPosition); // probably a different degree, need to test
         
         public final double angleDegrees;
         
@@ -25,12 +30,19 @@ public class Intake extends SubsystemBase {
     public Intake(IntakeIO io) {
         this.io = io;
 
-        //Start with brake mode enabled for safety
+        // Start with brake mode enabled for safety
         io.setBrakeMode(true);
     }
 
-    @Override
-    public void periodic() {
+    public void setState(State newState) {
+        this.state = newState;
+    }
+
+    public State getState() {
+        return state;
+    }
+
+    public void readInputs() {
         io.updateInputs(inputs);
         Logger.processInputs("Intake", inputs);
 
@@ -41,46 +53,33 @@ public class Intake extends SubsystemBase {
         Logger.recordOutput("Intake/ArmAppliedVolts", inputs.armAppliedVolts);
         Logger.recordOutput("Intake/RollerCurrentAmps", inputs.rollerAppliedCurrentAmps);
         Logger.recordOutput("Intake/RollerAppliedVolts", inputs.rollerAppliedVolts);
-
     }
 
-    // ==================== Roller Control ====================
-
-    /**
-     * Start roller intake
-     */
-    public void startRoller() {
-        io.setRollerVoltage(ROLLER_VOLTAGE);
-    }
-
-    /**
-     * Stop roller
-     */
-    public void stopRoller() {
-        io.setRollerVoltage(0);
+    public void applyOutputs() {
+        switch (state) {
+            case STOPPED -> io.stop();
+            case STOWED -> {
+                io.setArmPosition(ArmPosition.IN.angleDegrees);
+                io.setRollerVoltage(0.0);
+            }
+            case INTAKING -> {
+                io.setArmPosition(ArmPosition.OUT.angleDegrees);
+                io.setRollerVoltage(IntakeConstants.kIntakeVoltage);
+            }
+            case EJECTING -> {
+                io.setArmPosition(ArmPosition.OUT.angleDegrees);
+                io.setRollerVoltage(IntakeConstants.kEjectVoltage);
+            }
+        }
+        Logger.recordOutput("Intake/State", state.name());
     }
 
     public boolean isRollerRunning() {
         return inputs.rollerAppliedCurrentAmps > 0.1;
     }
 
-    // ==================== Arm Control ====================
-
-    /**
-     * Set arm to a preset position
-     * @param position The preset position
-     */
-    public void setArmPosition(ArmPosition position) {
-        io.setArmPosition(position.angleDegrees);
-    }
-
-    /**
-     * Set arm to a specific angle
-     * @param angleDegrees Target angle in degrees
-     */
-    public void setArmAngle(double angleDegrees) {
-        double clamped = Math.max(IntakeConstants.kInPosition, Math.min(IntakeConstants.kOutPosition, angleDegrees)); //clamp between 0 and 90 degrees
-        io.setArmPosition(clamped);
+    public boolean hasGamePiece() {
+        return inputs.rollerAppliedCurrentAmps > IntakeConstants.kRollerStallCurrent;
     }
 
     /**
@@ -100,15 +99,6 @@ public class Intake extends SubsystemBase {
                IntakeConstants.kArmPositionTolerance;
     }
 
-    // ==================== General Control ====================
-
-    /**
-     * Stop all intake motors
-     */
-    public void stop() {
-        io.stop();
-    }
-
     /**
      * Reset encoders to zero (use with caution)
      */
@@ -123,5 +113,4 @@ public class Intake extends SubsystemBase {
     public void setBrakeMode(boolean enabled) {
         io.setBrakeMode(enabled);
     }
-
 }

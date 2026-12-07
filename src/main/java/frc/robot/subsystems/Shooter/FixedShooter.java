@@ -1,7 +1,5 @@
 package frc.robot.subsystems.Shooter;
 
-import org.littletonrobotics.junction.Logger;
-import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
@@ -10,16 +8,27 @@ import edu.wpi.first.math.interpolation.InterpolatingDoubleTreeMap;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import frc.robot.Constants.ShooterConstants;
+import org.littletonrobotics.junction.Logger;
 
-public class FixedShooter extends SubsystemBase {
+public class FixedShooter {
+    public enum State {
+        IDLE,
+        SPIN_UP_TARGET,
+        SPIN_UP_MAX
+    }
+
     private final FixedShooterIO io;
     private final FixedShooterIOInputsAutoLogged inputs = new FixedShooterIOInputsAutoLogged();
     
     // Fixed hood angle for simplified shooter
     private static final double FIXED_HOOD_ANGLE = ShooterConstants.kHoodAngle; // degrees
     private static final double MAX_VOLTAGE = 12.0;
+    private static final double DEFAULT_RPM_TOLERANCE = 100.0;
 
     private static final InterpolatingDoubleTreeMap DISTANCE_TO_RPM = new InterpolatingDoubleTreeMap();
+
+    private State state = State.IDLE;
+    private double targetRPM = 0.0;
 
     static {
         // Placeholder distance (meters) to flywheel RPM values; replace with measured shot data.
@@ -33,9 +42,24 @@ public class FixedShooter extends SubsystemBase {
     public FixedShooter(FixedShooterIO io) {
         this.io = io;
     }
-    
-    @Override
-    public void periodic() {
+
+    public void setState(State newState) {
+        this.state = newState;
+    }
+
+    public State getState() {
+        return state;
+    }
+
+    public void setTargetRPM(double rpm) {
+        this.targetRPM = MathUtil.clamp(rpm, 0.0, ShooterConstants.kMaxFlywheelRPM);
+    }
+
+    public double getTargetRPM() {
+        return targetRPM;
+    }
+
+    public void readInputs() {
         io.updateInputs(inputs);
         Logger.processInputs("FixedShooter", inputs);
         
@@ -45,6 +69,17 @@ public class FixedShooter extends SubsystemBase {
         Logger.recordOutput("FixedShooter/LeftTargetRPM", inputs.leftFlywheelTargetRPM);
         Logger.recordOutput("FixedShooter/RightTargetRPM", inputs.rightFlywheelTargetRPM);
         Logger.recordOutput("FixedShooter/FixedHoodAngle", FIXED_HOOD_ANGLE);
+    }
+
+    public void applyOutputs() {
+        switch (state) {
+            case IDLE -> io.stop();
+            case SPIN_UP_TARGET -> setFlywheelVelocity(targetRPM);
+            case SPIN_UP_MAX -> setFlywheelVelocity(ShooterConstants.kMaxFlywheelRPM);
+        }
+        Logger.recordOutput("FixedShooter/State", state.name());
+        Logger.recordOutput("FixedShooter/RequestedTargetRPM", targetRPM);
+        Logger.recordOutput("FixedShooter/AtSpeed", isReadyToShoot());
     }
 
     /**
@@ -118,12 +153,28 @@ public class FixedShooter extends SubsystemBase {
     /**
      * Check if flywheels are at target speed
      * @param toleranceRPM Acceptable tolerance
-     * @return True if both flywheels are within tolerance
+     * @return True if actively spinning and both flywheels are within tolerance of the target RPM
      */
     public boolean areFlywheelsAtSpeed(double toleranceRPM) {
-        boolean leftAtSpeed = Math.abs(inputs.leftFlywheelVelocityRPM - inputs.leftFlywheelTargetRPM) < toleranceRPM;
-        boolean rightAtSpeed = Math.abs(inputs.rightFlywheelVelocityRPM - inputs.rightFlywheelTargetRPM) < toleranceRPM;
+        double activeTargetRPM = getActiveTargetRPM();
+        if (state == State.IDLE || activeTargetRPM <= 0.0) {
+            return false;
+        }
+        boolean leftAtSpeed = Math.abs(inputs.leftFlywheelVelocityRPM - activeTargetRPM) < toleranceRPM;
+        boolean rightAtSpeed = Math.abs(inputs.rightFlywheelVelocityRPM - activeTargetRPM) < toleranceRPM;
         return leftAtSpeed && rightAtSpeed;
+    }
+
+    public boolean isReadyToShoot() {
+        return areFlywheelsAtSpeed(DEFAULT_RPM_TOLERANCE);
+    }
+
+    private double getActiveTargetRPM() {
+        return switch (state) {
+            case IDLE -> 0.0;
+            case SPIN_UP_TARGET -> targetRPM;
+            case SPIN_UP_MAX -> ShooterConstants.kMaxFlywheelRPM;
+        };
     }
     
     /**
